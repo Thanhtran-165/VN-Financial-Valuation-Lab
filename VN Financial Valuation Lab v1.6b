@@ -1,0 +1,558 @@
+//@version=5
+indicator("VN Financial Valuation Lab v1.6b", shorttitle="VN FinVal Lab v1.6b", overlay=false, precision=2, max_labels_count=500)
+
+//====================================================
+// INPUTS
+//====================================================
+
+panelMode = input.string("Panel 1 - Don co phieu", "Che do hien thi", options=["Panel 1 - Don co phieu", "Panel 2 - So sanh 2 co phieu", "Panel 3 - Tuy chon chi tieu"])
+compareSymbol = input.symbol("HOSE:SSI", "Ma so sanh")
+
+avgYears = input.float(5.0, "So nam tinh trung binh", minval=0.5, maxval=10.0, step=0.5)
+barsPerYear = input.int(252, "So phien moi nam", minval=100, maxval=366)
+avgLen = int(math.round(avgYears * barsPerYear))
+
+showTable = input.bool(true, "Hien bang so lieu")
+showPlots = input.bool(true, "Hien bieu do do lech (%)")
+showLineLabels = input.bool(true, "Gan nhan cho duong bieu do")
+
+epsType = input.string("EPS pha loang", "Loai EPS", options=["EPS pha loang", "EPS co ban"])
+
+upperThreshold = input.float(15.0, "Nguong cao hon TB (%)", step=1.0)
+lowerThreshold = input.float(-15.0, "Nguong thap hon TB (%)", step=1.0)
+
+//====================================================
+// PANEL 3 INPUTS
+//====================================================
+
+metric1 = input.string("ROE", "Panel 3 - Chi tieu 1", options=["ROE", "ROA", "ROIC", "Gross Margin", "Operating Margin", "Net Margin", "Revenue TTM", "Net Income TTM", "EBITDA TTM", "Free Cash Flow TTM", "Debt/Equity", "Debt/Asset", "Net Debt/EBITDA", "Current Ratio", "Quick Ratio", "Revenue Growth YoY", "EPS Growth YoY"])
+metric2 = input.string("Net Margin", "Panel 3 - Chi tieu 2", options=["ROE", "ROA", "ROIC", "Gross Margin", "Operating Margin", "Net Margin", "Revenue TTM", "Net Income TTM", "EBITDA TTM", "Free Cash Flow TTM", "Debt/Equity", "Debt/Asset", "Net Debt/EBITDA", "Current Ratio", "Quick Ratio", "Revenue Growth YoY", "EPS Growth YoY"])
+metric3 = input.string("Debt/Equity", "Panel 3 - Chi tieu 3", options=["ROE", "ROA", "ROIC", "Gross Margin", "Operating Margin", "Net Margin", "Revenue TTM", "Net Income TTM", "EBITDA TTM", "Free Cash Flow TTM", "Debt/Equity", "Debt/Asset", "Net Debt/EBITDA", "Current Ratio", "Quick Ratio", "Revenue Growth YoY", "EPS Growth YoY"])
+
+//====================================================
+// SYMBOLS
+//====================================================
+
+symbolA = syminfo.tickerid
+symbolB = compareSymbol
+tickerA = syminfo.ticker
+
+cleanTicker(sym) =>
+    s = str.replace(sym, "HOSE:", "")
+    s := str.replace(s, "HNX:", "")
+    s := str.replace(s, "UPCOM:", "")
+    s := str.replace(s, "HOSE_DLY:", "")
+    s := str.replace(s, "HNX_DLY:", "")
+    s := str.replace(s, "UPCOM_DLY:", "")
+    s := str.replace(s, "VN:", "")
+    s
+
+tickerB = cleanTicker(compareSymbol)
+
+//====================================================
+// HELPERS
+//====================================================
+
+safeDiv(num, den) =>
+    not na(num) and not na(den) and den != 0 ? num / den : na
+
+fmt(x) =>
+    na(x) ? "N/A" : str.tostring(x, "#.##")
+
+fmtPct(x) =>
+    na(x) ? "N/A" : str.tostring(x, "#.##") + "%"
+
+fmtYears(x) =>
+    str.tostring(x, "#.#") + " nam"
+
+makeLabel(_label, _x, _y, _txt, _bg) =>
+    label.delete(_label)
+    label.new(_x, _y, _txt, xloc=xloc.bar_index, yloc=yloc.price, style=label.style_label_left, textcolor=color.white, color=_bg, size=size.small)
+
+relStatus(x) =>
+    na(x) ? "THIEU DU LIEU" : x >= upperThreshold ? "CAO HON TB" : x <= lowerThreshold ? "THAP HON TB" : "GAN TB"
+
+relExplain(x) =>
+    na(x) ? "Khong du du lieu" : x >= upperThreshold ? "Cao hon trung binh lich su" : x <= lowerThreshold ? "Thap hon trung binh lich su" : "Gan trung binh lich su"
+
+winnerHigher(a, b) =>
+    na(a) or na(b) ? "N/A" : a > b ? "A" : a < b ? "B" : "NGANG"
+
+winnerLower(a, b) =>
+    na(a) or na(b) ? "N/A" : a < b ? "A" : a > b ? "B" : "NGANG"
+
+commentHigher(winner, labelText) =>
+    winner == "N/A" ? "N/A" : winner == "NGANG" ? "NGANG" : winner + " " + labelText
+
+commentLower(winner, labelText) =>
+    winner == "N/A" ? "N/A" : winner == "NGANG" ? "NGANG" : winner + " " + labelText
+
+//====================================================
+// METRIC MAP FOR PANEL 3
+//====================================================
+
+metricId(name) =>
+    id = "RETURN_ON_EQUITY"
+    if name == "ROE"
+        id := "RETURN_ON_EQUITY"
+    else if name == "ROA"
+        id := "RETURN_ON_ASSETS"
+    else if name == "ROIC"
+        id := "RETURN_ON_INVESTED_CAPITAL"
+    else if name == "Gross Margin"
+        id := "GROSS_MARGIN"
+    else if name == "Operating Margin"
+        id := "OPERATING_MARGIN"
+    else if name == "Net Margin"
+        id := "NET_MARGIN"
+    else if name == "Revenue TTM"
+        id := "TOTAL_REVENUE"
+    else if name == "Net Income TTM"
+        id := "NET_INCOME"
+    else if name == "EBITDA TTM"
+        id := "EBITDA"
+    else if name == "Free Cash Flow TTM"
+        id := "FREE_CASH_FLOW"
+    else if name == "Debt/Equity"
+        id := "DEBT_TO_EQUITY"
+    else if name == "Debt/Asset"
+        id := "DEBT_TO_ASSET"
+    else if name == "Net Debt/EBITDA"
+        id := "NET_DEBT_TO_EBITDA"
+    else if name == "Current Ratio"
+        id := "CURRENT_RATIO"
+    else if name == "Quick Ratio"
+        id := "QUICK_RATIO"
+    else if name == "Revenue Growth YoY"
+        id := "REVENUE_ONE_YEAR_GROWTH"
+    else if name == "EPS Growth YoY"
+        id := "EARNINGS_PER_SHARE_BASIC_ONE_YEAR_GROWTH"
+    id
+
+metricPeriod(name) =>
+    p = "FQ"
+    if name == "Revenue TTM" or name == "Net Income TTM" or name == "EBITDA TTM" or name == "Free Cash Flow TTM"
+        p := "TTM"
+    else
+        p := "FQ"
+    p
+
+shortMetric(name) =>
+    s = name
+    if name == "Revenue Growth YoY"
+        s := "Rev Growth"
+    else if name == "EPS Growth YoY"
+        s := "EPS Growth"
+    else if name == "Free Cash Flow TTM"
+        s := "FCF TTM"
+    else if name == "Net Income TTM"
+        s := "NI TTM"
+    else if name == "Revenue TTM"
+        s := "Revenue"
+    else if name == "Net Debt/EBITDA"
+        s := "ND/EBITDA"
+    s
+
+//====================================================
+// EPS ID
+//====================================================
+
+epsId = epsType == "EPS pha loang" ? "EARNINGS_PER_SHARE_DILUTED" : "EARNINGS_PER_SHARE_BASIC"
+
+//====================================================
+// DATA - SYMBOL A
+//====================================================
+
+closeA = close
+epsA = request.financial(symbolA, epsId, "TTM")
+bvpsA = request.financial(symbolA, "BOOK_VALUE_PER_SHARE", "FQ")
+
+peA = epsA > 0 ? safeDiv(closeA, epsA) : na
+pbA = bvpsA > 0 ? safeDiv(closeA, bvpsA) : na
+
+peAvgA = ta.sma(peA, avgLen)
+pbAvgA = ta.sma(pbA, avgLen)
+epsAvgA = ta.sma(epsA, avgLen)
+
+peVsAvgPctA = safeDiv(peA - peAvgA, peAvgA) * 100
+pbVsAvgPctA = safeDiv(pbA - pbAvgA, pbAvgA) * 100
+epsVsAvgPctA = safeDiv(epsA - epsAvgA, epsAvgA) * 100
+
+peStatusA = relStatus(peVsAvgPctA)
+pbStatusA = relStatus(pbVsAvgPctA)
+epsStatusA = relStatus(epsVsAvgPctA)
+
+//====================================================
+// DATA - SYMBOL B
+//====================================================
+
+closeB = request.security(symbolB, timeframe.period, close)
+
+epsB = request.financial(symbolB, epsId, "TTM")
+bvpsB = request.financial(symbolB, "BOOK_VALUE_PER_SHARE", "FQ")
+
+peB = epsB > 0 ? safeDiv(closeB, epsB) : na
+pbB = bvpsB > 0 ? safeDiv(closeB, bvpsB) : na
+
+peAvgB = ta.sma(peB, avgLen)
+pbAvgB = ta.sma(pbB, avgLen)
+epsAvgB = ta.sma(epsB, avgLen)
+
+peVsAvgPctB = safeDiv(peB - peAvgB, peAvgB) * 100
+pbVsAvgPctB = safeDiv(pbB - pbAvgB, pbAvgB) * 100
+epsVsAvgPctB = safeDiv(epsB - epsAvgB, epsAvgB) * 100
+
+peStatusB = relStatus(peVsAvgPctB)
+pbStatusB = relStatus(pbVsAvgPctB)
+epsStatusB = relStatus(epsVsAvgPctB)
+
+//====================================================
+// COMPARISON PANEL 2
+//====================================================
+
+epsWinner = winnerHigher(epsA, epsB)
+bvpsWinner = winnerHigher(bvpsA, bvpsB)
+peWinner = winnerLower(peA, peB)
+pbWinner = winnerLower(pbA, pbB)
+
+epsRelWinner = winnerHigher(epsVsAvgPctA, epsVsAvgPctB)
+peRelWinner = winnerLower(peVsAvgPctA, peVsAvgPctB)
+pbRelWinner = winnerLower(pbVsAvgPctA, pbVsAvgPctB)
+
+//====================================================
+// PANEL 3 DATA - CUSTOM METRICS
+//====================================================
+
+m1Id = metricId(metric1)
+m2Id = metricId(metric2)
+m3Id = metricId(metric3)
+
+m1Period = metricPeriod(metric1)
+m2Period = metricPeriod(metric2)
+m3Period = metricPeriod(metric3)
+
+m1A = request.financial(symbolA, m1Id, m1Period)
+m2A = request.financial(symbolA, m2Id, m2Period)
+m3A = request.financial(symbolA, m3Id, m3Period)
+
+m1AvgA = ta.sma(m1A, avgLen)
+m2AvgA = ta.sma(m2A, avgLen)
+m3AvgA = ta.sma(m3A, avgLen)
+
+m1PctA = safeDiv(m1A - m1AvgA, m1AvgA) * 100
+m2PctA = safeDiv(m2A - m2AvgA, m2AvgA) * 100
+m3PctA = safeDiv(m3A - m3AvgA, m3AvgA) * 100
+
+m1StatusA = relStatus(m1PctA)
+m2StatusA = relStatus(m2PctA)
+m3StatusA = relStatus(m3PctA)
+
+//====================================================
+// COLORS
+//====================================================
+
+peColor = color.new(color.blue, 0)
+pbColor = color.new(color.orange, 0)
+epsColor = color.new(color.green, 0)
+
+peColorB = color.new(color.blue, 45)
+pbColorB = color.new(color.orange, 45)
+epsColorB = color.new(color.green, 45)
+
+m1Color = color.new(color.aqua, 0)
+m2Color = color.new(color.fuchsia, 0)
+m3Color = color.new(color.yellow, 0)
+
+highBg = color.rgb(20, 110, 55)
+lowBg = color.rgb(145, 35, 35)
+neutralBg = color.rgb(55, 60, 70)
+warnBg = color.rgb(150, 90, 20)
+
+headerBg = color.rgb(25, 30, 40)
+labelBg = color.rgb(35, 38, 45)
+valueBg = color.rgb(18, 20, 25)
+noteBg = color.rgb(45, 48, 55)
+
+statusBg(txt) =>
+    txt == "CAO HON TB" ? highBg : txt == "THAP HON TB" ? lowBg : txt == "GAN TB" ? neutralBg : warnBg
+
+winnerBg(txt) =>
+    txt == "N/A" ? warnBg : str.contains(txt, "NGANG") or txt == "NGANG" ? neutralBg : highBg
+
+//====================================================
+// PANEL MODES
+//====================================================
+
+isPanelSingle = panelMode == "Panel 1 - Don co phieu"
+isPanelCompare = panelMode == "Panel 2 - So sanh 2 co phieu"
+isPanelCustom = panelMode == "Panel 3 - Tuy chon chi tieu"
+
+//====================================================
+// PLOTS
+//====================================================
+
+plot(showPlots and isPanelSingle ? peVsAvgPctA : na, "PE lech TB (%)", color=peColor, linewidth=2)
+plot(showPlots and isPanelSingle ? pbVsAvgPctA : na, "PB lech TB (%)", color=pbColor, linewidth=2)
+plot(showPlots and isPanelSingle ? epsVsAvgPctA : na, "EPS lech TB (%)", color=epsColor, linewidth=2)
+
+plot(showPlots and isPanelCompare ? peVsAvgPctA : na, "A PE lech TB (%)", color=peColor, linewidth=2)
+plot(showPlots and isPanelCompare ? peVsAvgPctB : na, "B PE lech TB (%)", color=peColorB, linewidth=2)
+plot(showPlots and isPanelCompare ? pbVsAvgPctA : na, "A PB lech TB (%)", color=pbColor, linewidth=2)
+plot(showPlots and isPanelCompare ? pbVsAvgPctB : na, "B PB lech TB (%)", color=pbColorB, linewidth=2)
+plot(showPlots and isPanelCompare ? epsVsAvgPctA : na, "A EPS lech TB (%)", color=epsColor, linewidth=2)
+plot(showPlots and isPanelCompare ? epsVsAvgPctB : na, "B EPS lech TB (%)", color=epsColorB, linewidth=2)
+
+plot(showPlots and isPanelCustom ? m1PctA : na, "Custom 1 lech TB (%)", color=m1Color, linewidth=2)
+plot(showPlots and isPanelCustom ? m2PctA : na, "Custom 2 lech TB (%)", color=m2Color, linewidth=2)
+plot(showPlots and isPanelCustom ? m3PctA : na, "Custom 3 lech TB (%)", color=m3Color, linewidth=2)
+
+hline(0, "Muc trung binh", color=color.new(color.gray, 25))
+hline(15, "Nguong +15%", color=color.new(color.green, 55))
+hline(-15, "Nguong -15%", color=color.new(color.red, 55))
+
+//====================================================
+// LINE LABELS
+//====================================================
+
+var label peLblA = na
+var label pbLblA = na
+var label epsLblA = na
+var label peLblB = na
+var label pbLblB = na
+var label epsLblB = na
+var label m1Lbl = na
+var label m2Lbl = na
+var label m3Lbl = na
+
+if barstate.islast and showLineLabels and isPanelSingle
+    peLblA := makeLabel(peLblA, bar_index + 2, peVsAvgPctA, "PE lech TB: " + fmtPct(peVsAvgPctA), peColor)
+    pbLblA := makeLabel(pbLblA, bar_index + 2, pbVsAvgPctA, "PB lech TB: " + fmtPct(pbVsAvgPctA), pbColor)
+    epsLblA := makeLabel(epsLblA, bar_index + 2, epsVsAvgPctA, "EPS lech TB: " + fmtPct(epsVsAvgPctA), epsColor)
+
+if barstate.islast and showLineLabels and isPanelCompare
+    peLblA := makeLabel(peLblA, bar_index + 2, peVsAvgPctA, "A PE: " + fmtPct(peVsAvgPctA), peColor)
+    peLblB := makeLabel(peLblB, bar_index + 2, peVsAvgPctB, "B PE: " + fmtPct(peVsAvgPctB), peColorB)
+    pbLblA := makeLabel(pbLblA, bar_index + 2, pbVsAvgPctA, "A PB: " + fmtPct(pbVsAvgPctA), pbColor)
+    pbLblB := makeLabel(pbLblB, bar_index + 2, pbVsAvgPctB, "B PB: " + fmtPct(pbVsAvgPctB), pbColorB)
+    epsLblA := makeLabel(epsLblA, bar_index + 2, epsVsAvgPctA, "A EPS: " + fmtPct(epsVsAvgPctA), epsColor)
+    epsLblB := makeLabel(epsLblB, bar_index + 2, epsVsAvgPctB, "B EPS: " + fmtPct(epsVsAvgPctB), epsColorB)
+
+if barstate.islast and showLineLabels and isPanelCustom
+    m1Lbl := makeLabel(m1Lbl, bar_index + 2, m1PctA, shortMetric(metric1) + ": " + fmtPct(m1PctA), m1Color)
+    m2Lbl := makeLabel(m2Lbl, bar_index + 2, m2PctA, shortMetric(metric2) + ": " + fmtPct(m2PctA), m2Color)
+    m3Lbl := makeLabel(m3Lbl, bar_index + 2, m3PctA, shortMetric(metric3) + ": " + fmtPct(m3PctA), m3Color)
+
+if barstate.islast and not showLineLabels
+    label.delete(peLblA)
+    label.delete(pbLblA)
+    label.delete(epsLblA)
+    label.delete(peLblB)
+    label.delete(pbLblB)
+    label.delete(epsLblB)
+    label.delete(m1Lbl)
+    label.delete(m2Lbl)
+    label.delete(m3Lbl)
+
+//====================================================
+// DASHBOARD TABLE
+//====================================================
+
+var table dash = table.new(position.top_right, 4, 16, border_width=1, frame_color=color.rgb(90, 90, 90), border_color=color.rgb(70, 70, 70))
+
+cell(row, col, txt, bg, txtColor) =>
+    table.cell(dash, col, row, txt, bgcolor=bg, text_color=txtColor, text_size=size.small)
+
+//====================================================
+// PANEL 1 TABLE
+//====================================================
+
+if barstate.islast and showTable and isPanelSingle
+    cell(0, 0, "VN FINVAL LAB v1.6b", headerBg, color.white)
+    cell(0, 1, tickerA, headerBg, color.white)
+    cell(0, 2, "Panel 1", headerBg, color.white)
+    cell(0, 3, "TB: " + fmtYears(avgYears), headerBg, color.white)
+
+    cell(1, 0, "Chi tieu", labelBg, color.white)
+    cell(1, 1, "Gia tri", labelBg, color.white)
+    cell(1, 2, "Lech TB", labelBg, color.white)
+    cell(1, 3, "Mo ta", labelBg, color.white)
+
+    cell(2, 0, "EPS TTM", labelBg, color.white)
+    cell(2, 1, fmt(epsA), valueBg, color.white)
+    cell(2, 2, fmtPct(epsVsAvgPctA), statusBg(epsStatusA), color.white)
+    cell(2, 3, relExplain(epsVsAvgPctA), noteBg, color.white)
+
+    cell(3, 0, "BVPS", labelBg, color.white)
+    cell(3, 1, fmt(bvpsA), valueBg, color.white)
+    cell(3, 2, "-", noteBg, color.white)
+    cell(3, 3, "Gia tri so sach/cp", noteBg, color.white)
+
+    cell(4, 0, "PE", labelBg, color.white)
+    cell(4, 1, fmt(peA), valueBg, color.white)
+    cell(4, 2, fmtPct(peVsAvgPctA), statusBg(peStatusA), color.white)
+    cell(4, 3, relExplain(peVsAvgPctA), noteBg, color.white)
+
+    cell(5, 0, "PB", labelBg, color.white)
+    cell(5, 1, fmt(pbA), valueBg, color.white)
+    cell(5, 2, fmtPct(pbVsAvgPctA), statusBg(pbStatusA), color.white)
+    cell(5, 3, relExplain(pbVsAvgPctA), noteBg, color.white)
+
+    cell(6, 0, "Nguon EPS", labelBg, color.white)
+    cell(6, 1, epsType, valueBg, color.white)
+    cell(6, 2, "TTM", noteBg, color.white)
+    cell(6, 3, "", noteBg, color.white)
+
+    cell(7, 0, "Cach tinh TB", labelBg, color.white)
+    cell(7, 1, fmtYears(avgYears), valueBg, color.white)
+    cell(7, 2, str.tostring(avgLen) + " phien", noteBg, color.white)
+    cell(7, 3, "Theo lich su cua ma", noteBg, color.white)
+
+    cell(8, 0, "Cach doc", labelBg, color.white)
+    cell(8, 1, "Lech TB > 0", noteBg, color.white)
+    cell(8, 2, "Cao hon TB", noteBg, color.white)
+    cell(8, 3, "Lech TB < 0 la thap hon TB", noteBg, color.white)
+
+    cell(9, 0, "Luu y", labelBg, color.white)
+    cell(9, 1, "What I see", noteBg, color.white)
+    cell(9, 2, "Khong ket luan mua ban", noteBg, color.white)
+    cell(9, 3, "Can kiem tra du lieu", noteBg, color.white)
+
+//====================================================
+// PANEL 2 TABLE
+//====================================================
+
+if barstate.islast and showTable and isPanelCompare
+    cell(0, 0, "VN FINVAL LAB v1.6b", headerBg, color.white)
+    cell(0, 1, "A: " + tickerA, headerBg, color.white)
+    cell(0, 2, "B: " + tickerB, headerBg, color.white)
+    cell(0, 3, "TB: " + fmtYears(avgYears), headerBg, color.white)
+
+    cell(1, 0, "Tieu chi", labelBg, color.white)
+    cell(1, 1, "A", labelBg, color.white)
+    cell(1, 2, "B", labelBg, color.white)
+    cell(1, 3, "Mo ta", labelBg, color.white)
+
+    cell(2, 0, "EPS TTM", labelBg, color.white)
+    cell(2, 1, fmt(epsA), valueBg, color.white)
+    cell(2, 2, fmt(epsB), valueBg, color.white)
+    cell(2, 3, commentHigher(epsWinner, "EPS cao hon"), winnerBg(epsWinner), color.white)
+
+    cell(3, 0, "BVPS", labelBg, color.white)
+    cell(3, 1, fmt(bvpsA), valueBg, color.white)
+    cell(3, 2, fmt(bvpsB), valueBg, color.white)
+    cell(3, 3, commentHigher(bvpsWinner, "BVPS cao hon"), winnerBg(bvpsWinner), color.white)
+
+    cell(4, 0, "PE", labelBg, color.white)
+    cell(4, 1, fmt(peA), valueBg, color.white)
+    cell(4, 2, fmt(peB), valueBg, color.white)
+    cell(4, 3, commentLower(peWinner, "PE thap hon"), winnerBg(peWinner), color.white)
+
+    cell(5, 0, "PB", labelBg, color.white)
+    cell(5, 1, fmt(pbA), valueBg, color.white)
+    cell(5, 2, fmt(pbB), valueBg, color.white)
+    cell(5, 3, commentLower(pbWinner, "PB thap hon"), winnerBg(pbWinner), color.white)
+
+    cell(6, 0, "EPS lech TB", labelBg, color.white)
+    cell(6, 1, fmtPct(epsVsAvgPctA), statusBg(epsStatusA), color.white)
+    cell(6, 2, fmtPct(epsVsAvgPctB), statusBg(epsStatusB), color.white)
+    cell(6, 3, commentHigher(epsRelWinner, "EPS lech TB cao hon"), winnerBg(epsRelWinner), color.white)
+
+    cell(7, 0, "PE lech TB", labelBg, color.white)
+    cell(7, 1, fmtPct(peVsAvgPctA), statusBg(peStatusA), color.white)
+    cell(7, 2, fmtPct(peVsAvgPctB), statusBg(peStatusB), color.white)
+    cell(7, 3, commentLower(peRelWinner, "PE lech TB thap hon"), winnerBg(peRelWinner), color.white)
+
+    cell(8, 0, "PB lech TB", labelBg, color.white)
+    cell(8, 1, fmtPct(pbVsAvgPctA), statusBg(pbStatusA), color.white)
+    cell(8, 2, fmtPct(pbVsAvgPctB), statusBg(pbStatusB), color.white)
+    cell(8, 3, commentLower(pbRelWinner, "PB lech TB thap hon"), winnerBg(pbRelWinner), color.white)
+
+    cell(9, 0, "Trang thai PE", labelBg, color.white)
+    cell(9, 1, peStatusA, statusBg(peStatusA), color.white)
+    cell(9, 2, peStatusB, statusBg(peStatusB), color.white)
+    cell(9, 3, "Theo TB tung ma", noteBg, color.white)
+
+    cell(10, 0, "Trang thai PB", labelBg, color.white)
+    cell(10, 1, pbStatusA, statusBg(pbStatusA), color.white)
+    cell(10, 2, pbStatusB, statusBg(pbStatusB), color.white)
+    cell(10, 3, "Theo TB tung ma", noteBg, color.white)
+
+    cell(11, 0, "Trang thai EPS", labelBg, color.white)
+    cell(11, 1, epsStatusA, statusBg(epsStatusA), color.white)
+    cell(11, 2, epsStatusB, statusBg(epsStatusB), color.white)
+    cell(11, 3, "Theo TB tung ma", noteBg, color.white)
+
+    cell(12, 0, "Nguon EPS", labelBg, color.white)
+    cell(12, 1, epsType, valueBg, color.white)
+    cell(12, 2, "TTM", noteBg, color.white)
+    cell(12, 3, "", noteBg, color.white)
+
+    cell(13, 0, "Cach tinh TB", labelBg, color.white)
+    cell(13, 1, fmtYears(avgYears), valueBg, color.white)
+    cell(13, 2, str.tostring(avgLen) + " phien", noteBg, color.white)
+    cell(13, 3, "Tinh rieng tung ma", noteBg, color.white)
+
+    cell(14, 0, "Chu thich", labelBg, color.white)
+    cell(14, 1, "A = " + tickerA, noteBg, color.white)
+    cell(14, 2, "B = " + tickerB, noteBg, color.white)
+    cell(14, 3, "Mo ta truc tiep", noteBg, color.white)
+
+    cell(15, 0, "Luu y", labelBg, color.white)
+    cell(15, 1, "What I see", noteBg, color.white)
+    cell(15, 2, "Khong ket luan mua ban", noteBg, color.white)
+    cell(15, 3, "Can kiem tra du lieu", noteBg, color.white)
+
+//====================================================
+// PANEL 3 TABLE
+//====================================================
+
+if barstate.islast and showTable and isPanelCustom
+    cell(0, 0, "VN FINVAL LAB v1.6b", headerBg, color.white)
+    cell(0, 1, tickerA, headerBg, color.white)
+    cell(0, 2, "Panel 3", headerBg, color.white)
+    cell(0, 3, "TB: " + fmtYears(avgYears), headerBg, color.white)
+
+    cell(1, 0, "Chi tieu", labelBg, color.white)
+    cell(1, 1, "Gia tri", labelBg, color.white)
+    cell(1, 2, "Lech TB", labelBg, color.white)
+    cell(1, 3, "Mo ta", labelBg, color.white)
+
+    cell(2, 0, shortMetric(metric1), labelBg, color.white)
+    cell(2, 1, fmt(m1A), valueBg, color.white)
+    cell(2, 2, fmtPct(m1PctA), statusBg(m1StatusA), color.white)
+    cell(2, 3, relExplain(m1PctA), noteBg, color.white)
+
+    cell(3, 0, shortMetric(metric2), labelBg, color.white)
+    cell(3, 1, fmt(m2A), valueBg, color.white)
+    cell(3, 2, fmtPct(m2PctA), statusBg(m2StatusA), color.white)
+    cell(3, 3, relExplain(m2PctA), noteBg, color.white)
+
+    cell(4, 0, shortMetric(metric3), labelBg, color.white)
+    cell(4, 1, fmt(m3A), valueBg, color.white)
+    cell(4, 2, fmtPct(m3PctA), statusBg(m3StatusA), color.white)
+    cell(4, 3, relExplain(m3PctA), noteBg, color.white)
+
+    cell(5, 0, "Nguon du lieu", labelBg, color.white)
+    cell(5, 1, "TradingView", noteBg, color.white)
+    cell(5, 2, "Financial", noteBg, color.white)
+    cell(5, 3, "Theo ma dang mo", noteBg, color.white)
+
+    cell(6, 0, "Ky du lieu", labelBg, color.white)
+    cell(6, 1, shortMetric(metric1) + ": " + m1Period, noteBg, color.white)
+    cell(6, 2, shortMetric(metric2) + ": " + m2Period, noteBg, color.white)
+    cell(6, 3, shortMetric(metric3) + ": " + m3Period, noteBg, color.white)
+
+    cell(7, 0, "Cach tinh TB", labelBg, color.white)
+    cell(7, 1, fmtYears(avgYears), valueBg, color.white)
+    cell(7, 2, str.tostring(avgLen) + " phien", noteBg, color.white)
+    cell(7, 3, "Theo lich su cua ma", noteBg, color.white)
+
+    cell(8, 0, "Cach doc", labelBg, color.white)
+    cell(8, 1, "Lech TB > 0", noteBg, color.white)
+    cell(8, 2, "Cao hon TB", noteBg, color.white)
+    cell(8, 3, "Lech TB < 0 la thap hon TB", noteBg, color.white)
+
+    cell(9, 0, "Luu y", labelBg, color.white)
+    cell(9, 1, "What I see", noteBg, color.white)
+    cell(9, 2, "Khong gan tot/xau", noteBg, color.white)
+    cell(9, 3, "Can kiem tra du lieu", noteBg, color.white)
